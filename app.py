@@ -1,10 +1,15 @@
 # ==============================================================================
 # STEP 1: DATASET EXPLORATION (Understanding the raw data)
 # ==============================================================================
+#L = 	Line ID — unique ID for one sentence  Example: L985.
+#u = User / Character ID — unique ID for the speaker (u0 = BIANCA)
+#m = Movie ID — unique ID for the movie (m0 = 10 Things I Hate About You)
 
 import os
-
+import re   
 import pandas as pd
+# pyrefly: ignore[missing-import]
+from nltk.stem import PorterStemmer 
 
 # ------------------------------------------------------------------------------
 # 1. SETUP FOLDER PATHS
@@ -25,12 +30,12 @@ CONVS_PATH = os.path.join(DATA_DIR, 'movie_conversations.txt')
 
 
 # ------------------------------------------------------------------------------
-# 2. LOAD 'movie_lines.txt' (All spoken lines)
+# 2. LOAD 'movie_lines.txt' (All spoken lines) ( L1045 +++$+++ u0 +++$+++ m0 +++$+++ BIANCA +++$+++ They do not! )
 
 lines = pd.read_csv(
-    LINES_PATH,                    # The path to the text file we want to read
-    sep=r' \+\+\+\$\+\+\+ ',       # The separator between columns (using \ before + and $ because they are special regex symbols)
-    header=None,                   # Tell pandas: "The file has NO column titles in row 1"
+    LINES_PATH,                    
+    sep=r' \+\+\+\$\+\+\+ ',       
+    header=None,                   
     names=[                        # Manually give names to each of the 5 columns:
         'lineID',                  # 1. Unique ID for this line (e.g., L1045)
         'characterID',             # 2. ID of character who spoke (e.g., u0)
@@ -44,7 +49,7 @@ lines = pd.read_csv(
     quoting=3                      # 3 means csv.QUOTE_NONE: treat quote marks ("") as normal text, not special CSV boundaries
 )
 
-print("=== movie_lines.txt ===")
+print("===first one  movie_lines.txt ===")
 
 
 print("Shape (rows, columns):", lines.shape)
@@ -61,18 +66,20 @@ print(lines.head(3).to_string())
 
 
 # ------------------------------------------------------------------------------
-# 3. LOAD 'movie_conversations.txt' (Which line replies to which)
+# 3. LOAD 'movie_conversations.txt' (Which line replies to which) (u0 +++$+++ u2 +++$+++ m0 +++$+++ ['L276', 'L277'])
 # ------------------------------------------------------------------------------
 
+# eita basically nisi context bhujar joje kon line tar por kon line
+
 convs = pd.read_csv(
-    CONVS_PATH,                    # The path to the conversations file
-    sep=r' \+\+\+\$\+\+\+ ',       # Same separator: " +++$+++ "
-    header=None,                   # No header row in the file
-    names=[                        # Name the 4 columns:
-        'speaker1',                # 1. ID of first speaker
-        'speaker2',                # 2. ID of second speaker
-        'movieID',                 # 3. ID of movie
-        'lineIDList'               # 4. Text showing order of lines: "['L194', 'L195', ...]"
+    CONVS_PATH,                    
+    sep=r' \+\+\+\$\+\+\+ ',       
+    header=None,                   
+    names=[                        
+        'speaker1',               
+        'speaker2',                
+        'movieID',                 
+        'lineIDList'               
     ],
     engine='python',               # Use Python parser engine
     encoding='utf-8',              # Standard UTF-8 encoding works fine here
@@ -80,7 +87,7 @@ convs = pd.read_csv(
 )
 
 
-print("\n=== movie_conversations.txt ===")
+print("\n===  second one movie_conversations.txt ===")
 
 # Print shape: (83097, 4) -> 83,097 total conversations
 print("Shape (rows, columns):", convs.shape)
@@ -96,24 +103,452 @@ print(convs.head(3).to_string())
 print('bbbbbbbbbbbbbaaaaaaaaaaaalllllllllllllll')
 # ------------------------------------------------------------------------------
 # 4. ANALYZE CONVERSATION LENGTHS
-# ------------------------------------------------------------------------------
-# 'lineIDList' currently holds strings like: "['L194', 'L195']".
-# lambda s: len(eval(s)) does two things for every row:
-#   1. eval(s) converts the string into a real Python list: ['L194', 'L195']
-#   2. len(...) counts how many line IDs are in that list (e.g., 2)
-# We store this count in a new column called 'numLines':
+
+
+# Example: lineIDList "['L4', 'L5']" -> eval -> ['L4', 'L5'] -> len -> 2
+# Each row gets its own count, so 3 rows give [3, 2, 1].
+
 convs['numLines'] = convs['lineIDList'].apply(lambda s: len(eval(s)))
 
-# Check the smallest, average, and largest number of lines per conversation:
-# .min() is the shortest conversation (2 lines)
-# .mean() is the average length (~3.67 lines)
-# .max() is the longest conversation (89 lines)
 print("\nLines per conversation (min / average / max):",
       convs['numLines'].min(), 
       round(convs['numLines'].mean(), 2), 
       convs['numLines'].max())
 
-# Count how many conversations have fewer than 2 lines:
-# (Since a conversation needs at least 2 lines: 1 question + 1 answer)
-# The result is 0, which means every single conversation is valid!
+
 print("Conversations with only 1 line:", (convs['numLines'] < 2).sum())
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------------------------
+# 5. BUILD (question, reply) PAIRS
+# ------------------------------------------------------------------------------
+
+# Step 1: lookup table, line ID -> text.  e.g. 'L1045' -> 'They do not!'
+
+# Step 1: the two columns, side by side
+
+"""lines['lineID']  →  L1045, L1044, L985
+lines['text']    →  "They do not!", "They do to!", "I hope so."
+
+# Step 2: zip glues them row by row
+zip(...)         →  (L1045, "They do not!"), (L1044, "They do to!"), (L985, "I hope so.")
+
+# Step 3: dict makes the phone book
+text_by_id = {
+    'L1045': 'They do not!',
+    'L1044': 'They do to!',
+    'L985':  'I hope so.',
+}
+
+# Step 4: look something up
+text_by_id['L1044']   →  'They do to!'
+
+"""
+text_by_id = dict(zip(lines['lineID'], lines['text']))
+
+
+
+
+pairs = []                                    # empty list, we fill it below
+lul=0
+for id_text in convs['lineIDList']:           # Step 2: one conversation at a time
+    ids = eval(id_text)                       #   "['L194', 'L195']" -> ['L194', 'L195'] # text -> real list
+    for a, b in zip(ids, ids[1:]):            # Step 3: pair each line with the next one
+        
+        text_a = text_by_id.get(a)            #   look up the text (None if missing)
+        text_b = text_by_id.get(b)
+        # Skip pairs where either text is missing (the NaN values from section 2)
+        if isinstance(text_a, str) and isinstance(text_b, str):
+            pairs.append((text_a, text_b))
+
+            if lul<2:
+                #print('hurrrrrrrrrrrrr')
+                #print(pairs)
+                lul+=1
+
+print("\n=== pairs ===")
+print("Total pairs:", len(pairs))
+
+#for question, reply in pairs[:5]:             # fist q with single ' and ans is with "
+    #print(f"{question!r}  ->  {reply!r}")
+
+
+
+# 6. CLEAN THE TEXT
+# ------------------------------------------------------------------------------
+
+
+def clean_text(text):
+    text = text.lower()                        # 'Can WE' -> 'can we'
+    text = re.sub(r'[^a-z0-9 ]', ' ', text)    # anything that isn't a-z, 0-9 or space -> space
+    text = re.sub(r'\s+', ' ', text).strip()   # many spaces -> one space, trim the ends
+    return text
+
+# Test it on one sentence
+#print(clean_text("Can we make this quick?  Roxanne"))
+# -> can we make this quick roxanne
+
+# Clean the first pair
+first_question, first_reply = pairs[0]
+print(clean_text(first_question))
+print(clean_text(first_reply))
+#print (pairs)
+
+
+
+
+# ------------------------------------------------------------------------------
+# 7. TOKENIZE (split a cleaned sentence into a list of words)
+# ------------------------------------------------------------------------------
+print('77777777777777777777777777777777777777777')
+def tokenize(text):
+    return text.split()    # 'can we make this' -> ['can', 'we', 'make', 'this']
+
+# Test on one cleaned sentence
+print(tokenize("can we make this quick roxanne"))
+# -> ['can', 'we', 'make', 'this', 'quick', 'roxanne']
+
+# Tokenize the first cleaned pair
+first_question, first_reply = pairs[0]
+print(tokenize(clean_text(first_question)))
+print(tokenize(clean_text(first_reply)))
+
+
+
+print('88888888888888888888888888888888888888888888888888888')
+# ------------------------------------------------------------------------------
+# 8. STEM (cut each word down to its root)
+# ------------------------------------------------------------------------------
+  # put this import at the top of the file too
+
+stemmer = PorterStemmer()             # make one stemmer, reuse it for every word
+
+def stem_tokens(tokens):
+    # Take a list of words, return a new list with each word stemmed
+    return [stemmer.stem(word) for word in tokens]
+
+# Test on a small list
+print(stem_tokens(['running', 'cats', 'happiness']))
+# -> ['run', 'cat', 'happi']
+
+# Stem the first tokenized pair
+first_question, first_reply = pairs[0]
+print(stem_tokens(tokenize(clean_text(first_question))))
+print(stem_tokens(tokenize(clean_text(first_reply))))
+
+
+
+print('9999999999999999999999999')
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------------------------
+# 9. BUILD THE VOCABULARY (give every word a number)
+# ------------------------------------------------------------------------------
+from collections import Counter
+
+# Step 1: clean, tokenize and stem EVERY pair, keep the ones that aren't empty
+stemmed_pairs = []
+for question, reply in pairs:
+    q_stems = stem_tokens(tokenize(clean_text(question)))   # e.g. ['can', 'we', 'make', ...]
+    r_stems = stem_tokens(tokenize(clean_text(reply)))
+    if q_stems and r_stems:                                 # skip if either side ended up empty
+        stemmed_pairs.append((q_stems, r_stems))
+
+print("Stemmed pairs:", len(stemmed_pairs))
+
+# Step 2: count how often each stem appears (inputs and replies together)
+counts = Counter()
+for q_stems, r_stems in stemmed_pairs:
+    counts.update(q_stems)       # adds every stem in the question
+    counts.update(r_stems)       # adds every stem in the reply
+#'hi' appears 3 times, 'you' 2 times, 'fine' 1 time, 'go' 1 time
+
+
+
+# Step 3: keep the most common words, leaving room for 4 special tokens
+MAX_VOCAB = 16000
+special = ['<pad>', '<unk>', '<sos>', '<eos>']   # <pad>=filler, <unk>=unknown, <sos>=start, <eos>=end
+top_words = [w for w, _ in counts.most_common(MAX_VOCAB - len(special))]
+
+# Step 4: the vocabulary list. Position = the word's number.
+id2word = special + top_words                 # number -> word
+word2id = {w: i for i, w in enumerate(id2word)}   # word -> number (the reverse)
+
+print("Vocabulary size:", len(id2word))
+print("Special numbers:", word2id['<pad>'], word2id['<unk>'], word2id['<sos>'], word2id['<eos>'])
+
+# Step 5: turn the first stemmed pair into numbers
+q_stems, r_stems = stemmed_pairs[0]
+print("Question words:", q_stems)
+print("Question numbers:", [word2id.get(w, word2id['<unk>']) for w in q_stems])
+
+
+
+
+
+
+
+
+print('10000000000000000000000')
+
+# ------------------------------------------------------------------------------
+# 10. PAD AND BUILD TRAINING ARRAYS
+# ------------------------------------------------------------------------------
+import numpy as np
+
+MAX_TOKENS = 12        # longest allowed sentence (we filter longer ones out)
+PAD, UNK, SOS, EOS = 0, 1, 2, 3
+
+def to_ids(words):
+    # ['hi', 'you'] -> [57, 203]. Unknown words become <unk> (1).
+    return [word2id.get(w, UNK) for w in words]
+
+def pad_to(sequences, length):
+    # Make every sequence exactly `length` long, filling the end with 0 (<pad>).
+    arr = np.zeros((len(sequences), length), dtype='int32')
+    for row, seq in enumerate(sequences):
+        arr[row, :len(seq)] = seq
+    return arr
+
+# Keep only pairs that fit the length limit
+filtered = [(q, r) for q, r in stemmed_pairs
+            if len(q) <= MAX_TOKENS and len(r) <= MAX_TOKENS]
+
+# The three things the model needs, for every pair:
+enc_seqs = [to_ids(q) for q, _ in filtered]                     # encoder reads the question
+dec_in   = [[SOS] + to_ids(r) for _, r in filtered]             # decoder is FED this (starts with <sos>)
+dec_out  = [to_ids(r) + [EOS] for _, r in filtered]             # decoder must PREDICT this (ends with <eos>)
+
+enc_x = pad_to(enc_seqs, MAX_TOKENS)          # shape (N, 12)
+dec_x = pad_to(dec_in,  MAX_TOKENS + 1)       # shape (N, 13)
+dec_y = pad_to(dec_out, MAX_TOKENS + 1)       # shape (N, 13)
+
+print("Pairs kept:", len(filtered))
+print("encoder input shape:", enc_x.shape)
+print("decoder input shape:", dec_x.shape)
+print("decoder target shape:", dec_y.shape)
+
+# Show one example as words so you can see the shift
+i = 0
+print("encoder reads :", [id2word[t] for t in enc_x[i] if t != PAD])
+print("decoder fed   :", [id2word[t] for t in dec_x[i] if t != PAD])
+print("decoder target:", [id2word[t] for t in dec_y[i] if t != PAD])
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+print('11_11_11_11_11_11_11')
+# ------------------------------------------------------------------------------
+# 11. WORD2VEC (learn a vector of 128 numbers for each word)
+# ------------------------------------------------------------------------------
+# Needs:  python -m pip install gensim
+from gensim.models import Word2Vec
+
+# Word2Vec learns from sentences as lists of stemmed words.
+# We use every stemmed question and reply we have.
+sentences = []
+for q_stems, r_stems in stemmed_pairs:
+    sentences.append(q_stems)
+    sentences.append(r_stems)
+
+w2v = Word2Vec(
+    sentences=sentences,
+    vector_size=128,   # each word -> 128 numbers
+    window=5,          # look 5 words left and right to learn context
+    min_count=2,       # ignore words that appear only once
+    workers=4,         # use 4 CPU cores
+    epochs=5,          # read the sentences 5 times
+)
+
+# Check: words used in similar places should have similar vectors
+for probe in ['love', 'go']:
+    if probe in w2v.wv:
+        print(f"Similar to '{probe}':", [w for w, _ in w2v.wv.most_similar(probe, topn=5)])
+
+# Build the embedding table: row i = the vector for word number i
+import numpy as np
+rng = np.random.default_rng(42)
+embedding_init = rng.uniform(-0.05, 0.05, size=(len(id2word), 128)).astype('float32')
+embedding_init[PAD] = 0.0               # <pad> row stays all zeros
+
+found = 0
+for number, word in enumerate(id2word):
+    if number == PAD:
+        continue
+    if word in w2v.wv:                  # this word has a Word2Vec vector
+        embedding_init[number] = w2v.wv[word]
+        found += 1
+
+print("Embedding table shape:", embedding_init.shape)
+print(f"Words with a Word2Vec vector: {found} of {len(id2word) - 1}")
+
+
+print('_________12______________')
+# ------------------------------------------------------------------------------
+# 12. BUILD THE SEQ2SEQ MODEL (encoder + decoder, both LSTM)
+# ------------------------------------------------------------------------------
+# Needs:  python -m pip install tensorflow
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras import layers
+
+V = len(id2word)          # 8000 words
+EMB_DIM = 128             # size of each word's vector
+UNITS = 256               # size of the LSTM's memory
+
+# Two inputs: the question (for the encoder) and the shifted reply (for the decoder)
+enc_input = layers.Input(shape=(MAX_TOKENS,), name='encoder_input')
+dec_input = layers.Input(shape=(MAX_TOKENS + 1,), name='decoder_input')
+
+# ONE embedding layer, shared by encoder and decoder: word number -> 128 numbers.
+# mask_zero=True tells the LSTMs to ignore <pad> positions.
+embedding = layers.Embedding(V, EMB_DIM, mask_zero=True, name='embedding')
+
+# ENCODER: reads the question. return_state=True gives its final memory (h and c).
+encoder_lstm = layers.LSTM(UNITS, return_state=True, name='encoder_lstm')
+_, state_h, state_c = encoder_lstm(embedding(enc_input))
+
+# DECODER: writes the reply. return_sequences=True gives one output per position.
+# initial_state starts the decoder with the encoder's memory.
+decoder_lstm = layers.LSTM(UNITS, return_sequences=True, return_state=True, name='decoder_lstm')
+dec_outputs, _, _ = decoder_lstm(embedding(dec_input), initial_state=[state_h, state_c])
+
+# OUTPUT: for each position, a probability for every one of the 8000 words.
+output_dense = layers.Dense(V, activation='softmax', name='output_dense')
+probs = output_dense(dec_outputs)
+
+model = keras.Model([enc_input, dec_input], probs, name='seq2seq')
+model.summary()
+
+# Start the embedding from our Word2Vec table instead of random numbers
+model.get_layer('embedding').set_weights([embedding_init])
+print("Embedding initialised from Word2Vec.")
+
+
+
+
+print('_______________________13_____________________')
+# ------------------------------------------------------------------------------
+# 13. TRAIN THE MODEL
+# ------------------------------------------------------------------------------
+# Loss: cross-entropy. Ignore <pad> positions so filler doesn't count as error.
+loss_fn = keras.losses.SparseCategoricalCrossentropy(ignore_class=0)
+
+# Optimizer: Adam nudges the weights after each batch to reduce the loss.
+model.compile(optimizer=keras.optimizers.Adam(learning_rate=1e-3), loss=loss_fn)
+
+# Train. validation_split=0.1 holds back 10% of pairs to check the model
+# on examples it hasn't learned from.
+SUBSET = 40000                      # CPU is slow, so start with a subset
+history = model.fit(
+    [enc_x[:SUBSET], dec_x[:SUBSET]],   # the inputs: question and shifted reply
+    dec_y[:SUBSET],                     # the target: the correct next words
+    batch_size=64,
+    epochs=5,
+    validation_split=0.1,
+    verbose=2,                          # one line of output per epoch
+)
+
+model.save('seq2seq.keras')
+print("Saved model -> seq2seq.keras")
+print("Final training loss:", history.history['loss'][-1])
+print("Final validation loss:", history.history['val_loss'][-1])
+
+print("__________________14____________________")
+# ------------------------------------------------------------------------------
+# 14. CHAT (generate a reply one word at a time)
+# ------------------------------------------------------------------------------
+import numpy as np
+from collections import defaultdict
+
+# Lookup: stem -> the most common ORIGINAL word for it
+# (so the reply shows 'happiness' instead of 'happi')
+stem_counts = defaultdict(Counter)
+for q, r in pairs:
+    for word in tokenize(clean_text(q)) + tokenize(clean_text(r)):
+        stem_counts[stemmer.stem(word)][word] += 1
+stem_to_word = {s: c.most_common(1)[0][0] for s, c in stem_counts.items()}
+
+# Two smaller models, built from the trained layers:
+#   encoder_model: question -> memory (h, c)           (runs once per message)
+#   decoder_step:  (one word, h, c) -> (probs, h, c)   (runs once per reply word)
+UNITS = 256
+emb = model.get_layer('embedding')
+enc_lstm = model.get_layer('encoder_lstm')
+dec_lstm = model.get_layer('decoder_lstm')
+out_dense = model.get_layer('output_dense')
+
+enc_in = layers.Input(shape=(None,))
+_, enc_h, enc_c = enc_lstm(emb(enc_in))
+encoder_model = keras.Model(enc_in, [enc_h, enc_c])
+
+step_word = layers.Input(shape=(1,))
+step_h = layers.Input(shape=(UNITS,))
+step_c = layers.Input(shape=(UNITS,))
+step_out, new_h, new_c = dec_lstm(emb(step_word), initial_state=[step_h, step_c])
+decoder_step = keras.Model([step_word, step_h, step_c],
+                           [out_dense(step_out), new_h, new_c])
+
+def reply(message):
+    stems = stem_tokens(tokenize(clean_text(message)))[:MAX_TOKENS]
+    if not stems:
+        return "..."
+    # Words -> numbers. Unknown words become <unk> (1).
+    ids = np.array([to_ids(stems)], dtype='int32')
+
+    # 1. Read the question into memory.
+    h, c = encoder_model.predict(ids, verbose=0)
+
+    # 2. Start with <sos> and generate one word at a time.
+    previous = np.array([[SOS]], dtype='int32')
+    answer = []
+    for _ in range(MAX_TOKENS + 1):              # limit, so it never runs forever
+        probs, h, c = decoder_step.predict([previous, h, c], verbose=0)
+        probs = probs[0, -1].copy()
+        probs[[PAD, UNK, SOS]] = 0               # never output filler, unknown or start
+        next_id = int(np.argmax(probs))          # the most likely next word
+        if next_id == EOS:                       # the model says "I'm done"
+            break
+        answer.append(id2word[next_id])
+        previous = np.array([[next_id]], dtype='int32')   # feed its own guess back in
+
+    # 3. Stems -> readable words
+    return ' '.join(stem_to_word.get(w, w) for w in answer) or "..."
+
+# Try it
+for msg in ["hi", "how are you", "where is the car"]:
+    print(f"You: {msg}")
+    print(f"Bot: {reply(msg)}\n")
+
