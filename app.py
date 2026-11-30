@@ -7,6 +7,7 @@
 
 import os
 import re   
+import numpy as np
 import pandas as pd
 # pyrefly: ignore[missing-import]
 from nltk.stem import PorterStemmer 
@@ -235,13 +236,15 @@ def stem_tokens(tokens):
     return [stemmer.stem(word) for word in tokens]
 
 # Test on a small list
-print(stem_tokens(['running', 'cats', 'happiness']))
+#print(stem_tokens(['running', 'cats', 'happiness']))
 # -> ['run', 'cat', 'happi']
 
 # Stem the first tokenized pair
 first_question, first_reply = pairs[0]
 print(stem_tokens(tokenize(clean_text(first_question))))
 print(stem_tokens(tokenize(clean_text(first_reply))))
+print('_--------------------------------------------')
+#print(pairs)
 
 
 
@@ -275,6 +278,43 @@ for question, reply in pairs:
 
 print("Stemmed pairs:", len(stemmed_pairs))
 
+'''
+pairs = [
+    ("Hi!", "Hello!"),
+    ("Cats are running?", "Yes, fast!"),
+] 
+Before the loop starts:
+
+python
+stemmed_pairs = []
+
+The basket is empty: []
+
+Round 1 ("Hi!", "Hello!"):
+
+Cleaned & stemmed: q_stems = ['hi'], r_stems = ['hello']
+stemmed_pairs.append((q_stems, r_stems)) drops it into the basket!
+Now stemmed_pairs is:
+python
+[ (['hi'], ['hello']) ]
+
+Round 2 ("Cats are running?", "Yes, fast!"):
+
+Cleaned & stemmed: q_stems = ['cat', 'are', 'run'], r_stems = ['ye', 'fast']
+stemmed_pairs.append((q_stems, r_stems)) drops it into the basket too!
+Now stemmed_pairs is:
+python
+[
+    (['hi'], ['hello']),
+    (['cat', 'are', 'run'], ['ye', 'fast']),
+]
+
+
+
+
+
+'''
+
 # Step 2: count how often each stem appears (inputs and replies together)
 counts = Counter()
 for q_stems, r_stems in stemmed_pairs:
@@ -285,7 +325,7 @@ for q_stems, r_stems in stemmed_pairs:
 
 
 # Step 3: keep the most common words, leaving room for 4 special tokens
-MAX_VOCAB = 16000
+MAX_VOCAB = 8000
 special = ['<pad>', '<unk>', '<sos>', '<eos>']   # <pad>=filler, <unk>=unknown, <sos>=start, <eos>=end
 top_words = [w for w, _ in counts.most_common(MAX_VOCAB - len(special))]
 
@@ -310,17 +350,22 @@ print("Question numbers:", [word2id.get(w, word2id['<unk>']) for w in q_stems])
 
 print('10000000000000000000000')
 
-# ------------------------------------------------------------------------------
-# 10. PAD AND BUILD TRAINING ARRAYS
-# ------------------------------------------------------------------------------
-import numpy as np
 
-MAX_TOKENS = 12        # longest allowed sentence (we filter longer ones out)
+
+
+MAX_TOKENS = 55        # longest allowed sentence (we filter longer ones out)
 PAD, UNK, SOS, EOS = 0, 1, 2, 3
 
 def to_ids(words):
     # ['hi', 'you'] -> [57, 203]. Unknown words become <unk> (1).
     return [word2id.get(w, UNK) for w in words]
+
+
+
+
+
+
+
 
 def pad_to(sequences, length):
     # Make every sequence exactly `length` long, filling the end with 0 (<pad>).
@@ -370,6 +415,9 @@ print("decoder target:", [id2word[t] for t in dec_y[i] if t != PAD])
 
 
 print('11_11_11_11_11_11_11')
+
+
+
 # ------------------------------------------------------------------------------
 # 11. WORD2VEC (learn a vector of 128 numbers for each word)
 # ------------------------------------------------------------------------------
@@ -378,6 +426,10 @@ from gensim.models import Word2Vec
 
 # Word2Vec learns from sentences as lists of stemmed words.
 # We use every stemmed question and reply we have.
+
+#Word2Vec is a tool that reads lots of sentences and learns which words have similar meanings (like 'cat' & 'dog', or 'hi' & 'hello').
+
+
 sentences = []
 for q_stems, r_stems in stemmed_pairs:
     sentences.append(q_stems)
@@ -391,7 +443,7 @@ w2v = Word2Vec(
     workers=4,         # use 4 CPU cores
     epochs=5,          # read the sentences 5 times
 )
-
+print('shiiiiiiit')
 # Check: words used in similar places should have similar vectors
 for probe in ['love', 'go']:
     if probe in w2v.wv:
@@ -399,11 +451,45 @@ for probe in ['love', 'go']:
 
 # Build the embedding table: row i = the vector for word number i
 import numpy as np
-rng = np.random.default_rng(42)
-embedding_init = rng.uniform(-0.05, 0.05, size=(len(id2word), 128)).astype('float32')
+rng = np.random.default_rng(42) # bhuji nai etar kaj 
+
+'''# 2. Pick 3 random decimal numbers between 0 and 10:
+print(rng.uniform(0, 10, size=3))
+# -> [6.97368029 0.94177348 9.75622352]'''
+
+embedding_init = rng.uniform(-0.05, 0.05, size=(len(id2word), 128)).astype('float32')# row 8k and col 128
 embedding_init[PAD] = 0.0               # <pad> row stays all zeros
 
 found = 0
+'''id2word = [
+    '<pad>',   # index 0
+    '<unk>',   # index 1
+    '<sos>',   # index 2
+    '<eos>',   # index 3
+    'i',       # index 4  (most common word)
+    'you',     # index 5
+    'the',     # index 6
+    'to',      # index 7
+    # ... up to 16,000 words total!
+]
+
+
+w2v = Word2Vec(
+    sentences=sentences,
+    vector_size=128,   # each word -> 128 numbers
+    window=5,          # look 5 words left and right to learn context
+    min_count=2,       # ignore words that appear only once
+    workers=4,         # use 4 CPU cores
+    epochs=5,          # read the sentences 5 times
+)
+
+  w2v.wv (Word2Vec's notebook)                 embedding_init (Your chatbot's table)
+  ────────────────────────────                 ─────────────────────────────────────
+  'love' -> [-0.27,  0.18,  0.10]              0 ('<pad>') : [ 0.00,  0.00,  0.00]
+  'i'    -> [-0.04, -0.04,  0.24]              1 ('<unk>') : [-0.04,  0.04,  0.02]
+  'dog'  -> [-0.28,  0.13, -0.20]  ──COPY──▶   2 ('i')     : [-0.04, -0.04,  0.24]
+  'cat'  -> [-0.27,  0.02,  0.32]              3 ('dog')   : [-0.28,  0.13, -0.20]  ◀── pasted here!
+'''
 for number, word in enumerate(id2word):
     if number == PAD:
         continue
@@ -416,7 +502,6 @@ print(f"Words with a Word2Vec vector: {found} of {len(id2word) - 1}")
 
 
 print('_________12______________')
-# ------------------------------------------------------------------------------
 # 12. BUILD THE SEQ2SEQ MODEL (encoder + decoder, both LSTM)
 # ------------------------------------------------------------------------------
 # Needs:  python -m pip install tensorflow
@@ -426,15 +511,47 @@ from tensorflow.keras import layers
 
 V = len(id2word)          # 8000 words
 EMB_DIM = 128             # size of each word's vector
+''''cat'   ──▶  [ +0.9,  -0.8,  +0.3 ]   (animal! not food, cute)
+'dog'   ──▶  [ +0.9,  -0.8,  +0.4 ]   (almost identical to 'cat'!)
+'pizza' ──▶  [ -0.9,  +0.9,  +0.7 ]   (not animal, YES food, yummy!)'''
+
+
+
 UNITS = 256               # size of the LSTM's memory
 
 # Two inputs: the question (for the encoder) and the shifted reply (for the decoder)
 enc_input = layers.Input(shape=(MAX_TOKENS,), name='encoder_input')
 dec_input = layers.Input(shape=(MAX_TOKENS + 1,), name='decoder_input')
+'''enc_x:  [ 4, 5, 0, 0 ]           ──▶  enc_input  shape=(12,)
+         'hi','you',<pad>,<pad>         (the question door)
+
+dec_x:  [ 2, 6, 7, 0, 0 ]        ──▶  dec_input  shape=(13,)
+         <sos>,'i','love',<pad>         (the reply door)'''
+
+
+
+
+
 
 # ONE embedding layer, shared by encoder and decoder: word number -> 128 numbers.
 # mask_zero=True tells the LSTMs to ignore <pad> positions.
 embedding = layers.Embedding(V, EMB_DIM, mask_zero=True, name='embedding')
+'''V = the dictionary has 16,000 words (rows).
+
+  
+EMB_DIM = 128 = each word has 128 numbers describing it.
+
+  
+mask_zero=True = whenever the LSTM sees 0 (<pad>), skip it!
+
+  
+name='embedding' = label it 'embedding' so we can find it later by name.'''
+
+
+
+
+
+
 
 # ENCODER: reads the question. return_state=True gives its final memory (h and c).
 encoder_lstm = layers.LSTM(UNITS, return_state=True, name='encoder_lstm')
@@ -460,7 +577,6 @@ print("Embedding initialised from Word2Vec.")
 
 
 print('_______________________13_____________________')
-# ------------------------------------------------------------------------------
 # 13. TRAIN THE MODEL
 # ------------------------------------------------------------------------------
 # Loss: cross-entropy. Ignore <pad> positions so filler doesn't count as error.
@@ -551,4 +667,3 @@ def reply(message):
 for msg in ["hi", "how are you", "where is the car"]:
     print(f"You: {msg}")
     print(f"Bot: {reply(msg)}\n")
-
