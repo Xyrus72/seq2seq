@@ -501,7 +501,6 @@ print("Embedding table shape:", embedding_init.shape)
 print(f"Words with a Word2Vec vector: {found} of {len(id2word) - 1}")
 
 
-
 print('_________12______________')
 # ------------------------------------------------------------------------------
 # 12. BUILD THE SEQ2SEQ MODEL (encoder + decoder, both LSTM)
@@ -857,7 +856,7 @@ SUBSET = 40000
 '''choosing 40,000 question-answer pairs from your dataset.'''                   
  # CPU is slow, so start with a subset  
 
- '''enc_x	Questions, e.g. How are you?
+'''enc_x	Questions, e.g. How are you?
     dec_x	Shifted answers, e.g. START, I, am, fine
 
 
@@ -988,35 +987,245 @@ enc_lstm = model.get_layer('encoder_lstm')
 dec_lstm = model.get_layer('decoder_lstm')
 out_dense = model.get_layer('output_dense')
 
+''' 
+
+embedding	Word ID → 128 numbers
+encoder_lstm	Reads the question
+decoder_lstm	Generates the answer
+output_dense	Predicts the next word
+get_layer() means:
+
+"Go inside my trained model and give me the layer with this name.
+
+'''
+
+
+
+
+
+
+
+
 enc_in = layers.Input(shape=(None,))
 _, enc_h, enc_c = enc_lstm(emb(enc_in))
 encoder_model = keras.Model(enc_in, [enc_h, enc_c])
 
+
+
+
+
+''' 
+
+┌─────────────────────────────┐
+│          enc_in             │
+├─────────────────────────────┤
+│  [[12, 45, 7, 0, 0, 0, ...]]│
+└─────────────────────────────┘
+12 = how
+45 = are
+7 = you
+0 = padding
+
+'''
+#
+''' 
+Imagine the user enters "How are you?".
+
+Step 1: emb(enc_in)
+
+Input word IDs:
+[[12, 45, 7]]
+
+
+
+After embedding (each word becomes 128 numbers):
+emb(enc_in)
+
+Shape: (1, 3, 128)
+
+[
+  [
+    [0.12, 0.45, ... 128 numbers],  # how
+    [0.21, 0.33, ... 128 numbers],  # are
+    [0.55, 0.67, ... 128 numbers]   # you
+  ]
+]
+
+
+Step 2: enc_lstm(...)
+
+The LSTM reads those 3 word vectors and returns three things:
+outputs, enc_h, enc_c
+
+
+
+Step 3: What do the three outputs look like?
+1. _ → Outputs
+Shape: (1, 3, 256)
+[
+  [256 numbers],  # after reading how
+  [256 numbers],  # after reading are
+  [256 numbers]   # after reading you
+]
+
+
+All three time-step outputs. We discard them using _.
+
+
+2. enc_h → Final hidden state
+Shape: (1, 256)
+[[0.12, -0.34, 0.56, ..., 256 numbers]]
+
+
+
+The final representation after reading the question.
+
+
+3. enc_c → Final cell state
+Shape: (1, 256)
+[[0.23, 0.41, -0.18, ..., 256 numbers]]
+'''
+
+
+
+
+
+
+
 step_word = layers.Input(shape=(1,))
 step_h = layers.Input(shape=(UNITS,))
 step_c = layers.Input(shape=(UNITS,))
+
+
+
+'''
+Input 1: step_word
+Shape: (1, 1)
+The previous word's ID.
+[[2]]  # <SOS>
+
+
+
+
+
+Input 2: step_h
+Shape: (1, 256)
+The previous hidden state.
+[[0.12, -0.34, 0.56, ...]]
+
+
+
+
+
+Input 3: step_c
+Shape: (1, 256)
+The previous cell state.
+[[0.23, 0.41, -0.18, ...]]
+
+
+
+
+
+Why do we need these three?
+
+Imagine the decoder is trying to generate:
+
+"I am fine."
+
+It needs:
+1. The previous word to know what comes next.
+2. Hidden state to carry its current representation.
+3. Cell state to carry its longer-term memory.
+
+
+
+'''
+
 step_out, new_h, new_c = dec_lstm(emb(step_word), initial_state=[step_h, step_c])
+
+'''1. emb(step_word) → Converts the previous word ID into 128 numbers.
+2. initial_state=[step_h, step_c] → Gives the LSTM its previous memory (hidden + cell state).
+3. dec_lstm() → Processes the word using that memory.
+It returns three things:
+- step_out → Output representation (256 numbers).
+- new_h → Updated hidden state (256 numbers).
+- new_c → Updated cell state (256 numbers).
+One-line note: The Decoder LSTM takes the previous word and previous memory, processes them, and returns an output plus updated memory for the next word.'''
+
+
 decoder_step = keras.Model([step_word, step_h, step_c],
                            [out_dense(step_out), new_h, new_c])
 
+
 def reply(message):
     stems = stem_tokens(tokenize(clean_text(message)))[:MAX_TOKENS]
+    '''Input: "I am playing football"
+
+After cleaning and tokenizing
+
+["i", "am", "playing", "football"]
+
+After stemming (illustrative)
+
+["i", "am", "play", "footbal"'''
     if not stems:
         return "..."
     # Words -> numbers. Unknown words become <unk> (1).
     ids = np.array([to_ids(stems)], dtype='int32')
 
+    '''stems = ["i", "am", "play"]
+ids = [[12, 25, 48]]np.array() converts the IDs into a NumPy array.'''
+
     # 1. Read the question into memory.
     h, c = encoder_model.predict(ids, verbose=0)
+
+    '''The encoder reads the entire input sentence and creates two memories:
+- h → Hidden state.
+- c → Cell state.
+Think of these as the encoder's summary of the user's message.
+
+verbose=0 means don't display progress information.'''
 
     # 2. Start with <sos> and generate one word at a time.
     previous = np.array([[SOS]], dtype='int32')
     answer = []
+
+    '''SOS → Special Start Of Sentence token.
+previous → Tells the decoder to start generating.
+
+answer = [] → Empty list where generated words will be stored.'''
     for _ in range(MAX_TOKENS + 1):              # limit, so it never runs forever
         probs, h, c = decoder_step.predict([previous, h, c], verbose=0)
+        '''This is the main step.
+
+The decoder receives:
+1. previous → Previous word.
+2. h → Previous hidden state.
+3. c → Previous cell state.
+It returns:
+- probs → Probability of every possible next word.
+- h → Updated hidden state.
+- c → Updated cell state.'''
+
+
+
+
         probs = probs[0, -1].copy()
         probs[[PAD, UNK, SOS]] = 0               # never output filler, unknown or start
-        next_id = int(np.argmax(probs))          # the most likely next word
+        next_id = int(np.argmax(probs)) 
+                 # the most likely next word
+                # pyrefly: ignore[parse-error]
+                '''Finds the ID of the word with the highest probability.
+
+                    Example:
+                    Word	Probability
+                    hello	0.70
+                    hi	0.20
+                    goodbye	0.10
+                '''
+
+
+
         if next_id == EOS:                       # the model says "I'm done"
             break
         answer.append(id2word[next_id])
