@@ -501,7 +501,9 @@ print("Embedding table shape:", embedding_init.shape)
 print(f"Words with a Word2Vec vector: {found} of {len(id2word) - 1}")
 
 
+
 print('_________12______________')
+# ------------------------------------------------------------------------------
 # 12. BUILD THE SEQ2SEQ MODEL (encoder + decoder, both LSTM)
 # ------------------------------------------------------------------------------
 # Needs:  python -m pip install tensorflow
@@ -510,23 +512,27 @@ from tensorflow import keras
 from tensorflow.keras import layers
 
 V = len(id2word)          # 8000 words
-EMB_DIM = 128             # size of each word's vector
-''''cat'   ──▶  [ +0.9,  -0.8,  +0.3 ]   (animal! not food, cute)
-'dog'   ──▶  [ +0.9,  -0.8,  +0.4 ]   (almost identical to 'cat'!)
-'pizza' ──▶  [ -0.9,  +0.9,  +0.7 ]   (not animal, YES food, yummy!)'''
-
-
-
-UNITS = 256               # size of the LSTM's memory
+EMB_DIM = 128             # each word gets 128 numbers to describe its meaning
+UNITS = 256               # Size of the LSTM's brain/memory (256 numbers)
 
 # Two inputs: the question (for the encoder) and the shifted reply (for the decoder)
 enc_input = layers.Input(shape=(MAX_TOKENS,), name='encoder_input')
 dec_input = layers.Input(shape=(MAX_TOKENS + 1,), name='decoder_input')
-'''enc_x:  [ 4, 5, 0, 0 ]           ──▶  enc_input  shape=(12,)
-         'hi','you',<pad>,<pad>         (the question door)
 
-dec_x:  [ 2, 6, 7, 0, 0 ]        ──▶  dec_input  shape=(13,)
-         <sos>,'i','love',<pad>         (the reply door)'''
+'''Let's pretend our mini example has MAX_TOKENS = 4:
+
+Question (enc_input): "how are you" 
+→
+→ [12, 45, 7, 0] (4 word IDs)
+Reply (dec_input): "<sos> i am good" 
+→
+→ [1, 20, 33, 88, 0] (5 word IDs)
+None in shapes simply means "any number of sentences at once" (e.g., 1 sentence or 32 sentences)'''
+
+
+
+
+
 
 
 
@@ -536,16 +542,14 @@ dec_x:  [ 2, 6, 7, 0, 0 ]        ──▶  dec_input  shape=(13,)
 # ONE embedding layer, shared by encoder and decoder: word number -> 128 numbers.
 # mask_zero=True tells the LSTMs to ignore <pad> positions.
 embedding = layers.Embedding(V, EMB_DIM, mask_zero=True, name='embedding')
-'''V = the dictionary has 16,000 words (rows).
 
-  
-EMB_DIM = 128 = each word has 128 numbers describing it.
+'''What it does: Builds a lookup table with 8000 rows and 128 columns. Each word ID  looks up its 128 meaning numbers.
+Variables:
+V = 8000: total rows in the table.
+EMB_DIM = 128: numbers per word.
+mask_zero=True: tells the LSTM "if you see 0 (<pad>), ignore it!"
+Output (embedding): A reusable layer (not numbers yet, just the lookup machine) '''
 
-  
-mask_zero=True = whenever the LSTM sees 0 (<pad>), skip it!
-
-  
-name='embedding' = label it 'embedding' so we can find it later by name.'''
 
 
 
@@ -555,54 +559,339 @@ name='embedding' = label it 'embedding' so we can find it later by name.'''
 
 # ENCODER: reads the question. return_state=True gives its final memory (h and c).
 encoder_lstm = layers.LSTM(UNITS, return_state=True, name='encoder_lstm')
+
+
+'''What it does: Builds the "Reader" brain with 256 memory cells.
+Variables: return_state=True means "give me your final summary memory when you finish reading."
+Output (encoder_lstm): An LSTM layer ready to read.'''
+
+
+
 _, state_h, state_c = encoder_lstm(embedding(enc_input))
+
+
+'''embedding(enc_input): turns 4 word IDs (None, 4) into 4 vectors of 128 numbers 
+→
+→ Shape (None, 4, 128).
+
+  
+encoder_lstm(...): reads all 4 words one by one and returns 3 things:
+  
+  
+
+  
+_: all intermediate step outputs (we throw this away with _ because we only want the final summary!).
+
+  
+state_h: Short-term memory (what the question means right now) 
+→
+→ Shape (None, 256).
+
+  
+state_c: Long-term memory (important context kept from earlier in the question) 
+→
+→ Shape (None, 256).
+
+1. outputs
+Contains the information produced by the LSTM at every time step (every word) while reading the sentence.
+2. state_h (Hidden State)
+Contains the LSTM's final representation of what it has understood after reading the entire sentence.
+3. state_c (Cell State)
+Contains the LSTM's final internal memory, which carries useful information accumulated while reading the sentence.
+
+'''
+
+
+
+
 
 # DECODER: writes the reply. return_sequences=True gives one output per position.
 # initial_state starts the decoder with the encoder's memory.
 decoder_lstm = layers.LSTM(UNITS, return_sequences=True, return_state=True, name='decoder_lstm')
+
+
+'''What it does: Builds the "Writer" brain with 256 memory cells.
+Variables:
+return_sequences=True: "give me an output at EVERY word position (all 5 slots), not just the end!"
+
+True = Output of every token.4 words aer jonno 4 ta 256 number sperarately 
+
+False = Only the final output. whole word er jonno 1 single 256 units
+
+
+
+
+
+return_state=True: also returns its final memory (needed later when chatting).
+Output (decoder_lstm): An LSTM layer ready to write.
+return_state=True tells TensorFlow:
+
+"Along with the output, also give me the final hidden state and cell state.
+
+Hidden State (h)
+short tterm what its using right now
+
+The LSTM's final representation of what it has understood.
+Cell State (c)
+long term memory keepingthe big idea of thewhole sentence
+
+
+
+
+
+The LSTM's final internal memory, carrying information through the sequence.
+
+
+It processes four tokens:
+Input tokens
+4 tokens
+
+<SOS>
+
+
+256
+numbers
+
+I
+
+
+256
+numbers
+
+am
+
+
+256
+numbers
+
+fine
+
+
+256
+numbers
+
+
+4 output vectors × 256 numbers
+
+Without return_sequences=True, it would return only the final output vector.
+'''
+
+
+
+
+
+
 dec_outputs, _, _ = decoder_lstm(embedding(dec_input), initial_state=[state_h, state_c])
+
+
+'''1. embedding(dec_input)
+
+Converts the Decoder's word IDs into vectors.
+
+If we have 4 words and an embedding dimension of 128:
+
+(1, 4, 128)
+
+2. initial_state=[state_h, state_c]
+
+Gives the Decoder the Encoder's final memory.
+
+The Decoder doesn't start from zero. It starts with the information processed by the Encoder.
+
+3. dec_outputs
+
+Contains the output at every word position.
+
+If we have 4 positions and 256 LSTM units:
+
+(1, 4, 256)
+
+Each position gets its own 256-number output vector.
+
+
+
+
+
+
+'''
+
+
 
 # OUTPUT: for each position, a probability for every one of the 8000 words.
 output_dense = layers.Dense(V, activation='softmax', name='output_dense')
+'''
+What it does: Builds a scorer that converts 256 thought numbers into 8000 word scores.
+Variables: activation='softmax' turns scores into probabilities between 0 and 1 that add up to 100% (e.g., "i" = 70%, "we" = 10%, ...).
+
+'''
+
+
 probs = output_dense(dec_outputs)
 
+'''
+What it does: Runs dec_outputs (None, 5, 256) through output_dense.
+Output (probs): Shape (None, 5, 8000)
+For each of the 5 positions, you get 8,000 probabilities (one for every word in the dictionary)!
+
+'''
+
+
 model = keras.Model([enc_input, dec_input], probs, name='seq2seq')
+'''
+What it does: Connects the 2 inputs ([enc_input, dec_input]) to the final output (probs) into one complete neural network called model.
+
+'''
+
 model.summary()
+'''
+Output: Prints a table in your terminal showing every layer name, its output shape, and how many trainable weights it has.
+
+'''
 
 # Start the embedding from our Word2Vec table instead of random numbers
 model.get_layer('embedding').set_weights([embedding_init])
+'''
+What it does:
+model.get_layer('embedding') grabs our 8000 × 128 lookup table.
+.set_weights([embedding_init]) replaces its random starting numbers with our smart Word2Vec vectors (embedding_init, shape (8000, 128)), so the model already knows similar words (like "hi" and "hello") before training even starts!
+
+'''
 print("Embedding initialised from Word2Vec.")
 
 
+'''
+enc_input  (None, 4)
+    │
+    ▼  embedding
+(None, 4, 128) ──▶ encoder_lstm ──▶ state_h (None, 256), state_c (None, 256)
+                                            │
+                                            ▼ (initial_state)
+dec_input  (None, 5) ──▶ embedding ──▶ decoder_lstm ──▶ dec_outputs (None, 5, 256)
+                                                               │
+                                                               ▼ output_dense
+                                                        probs (None, 5, 8000)
+
+'''
 
 
-print('_______________________13_____________________')
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # 13. TRAIN THE MODEL
 # ------------------------------------------------------------------------------
 # Loss: cross-entropy. Ignore <pad> positions so filler doesn't count as error.
 loss_fn = keras.losses.SparseCategoricalCrossentropy(ignore_class=0)
+'''
+Question: How are you?
+
+Correct answer: I am fine.
+First, understand what Loss means.
+
+Imagine your model predicts:
+Word	Model probability
+I	20%
+We	60%
+You	20%
+
+But the correct answer from your dataset is I.
+
+The model predicted We, but the correct answer was I.
+
+So the loss function calculates how wrong the prediction was.
+
+Cross-entropy measures the difference between the model's predicted probabilities and the correct answer.
+
+
+'''
 
 # Optimizer: Adam nudges the weights after each batch to reduce the loss.
 model.compile(optimizer=keras.optimizers.Adam(learning_rate=1e-3), loss=loss_fn)
 
+'''
+
+dam optimizer to use backpropagation-calculated gradients and gradient descent to update the model's weights and minimize the loss.
+- Adam: Optimizer that uses gradients to update weights.
+- Learning rate (1e-3): Controls the size of each weight update.
+- loss_fn: Measures how far the model's predictions are from the actual values.
+
+
+
+
+'''
+
 # Train. validation_split=0.1 holds back 10% of pairs to check the model
 # on examples it hasn't learned from.
-SUBSET = 40000                      # CPU is slow, so start with a subset
+SUBSET = 40000  
+'''choosing 40,000 question-answer pairs from your dataset.'''                   
+ # CPU is slow, so start with a subset  
+
+ '''enc_x	Questions, e.g. How are you?
+    dec_x	Shifted answers, e.g. START, I, am, fine
+
+
+    dec_x = [START, I, am, fine]
+
+dec_y = [I, am, fine, END]
+
+Remember, the decoder needs the encoder's question context and the previous answer tokens.'''    
 history = model.fit(
     [enc_x[:SUBSET], dec_x[:SUBSET]],   # the inputs: question and shifted reply
     dec_y[:SUBSET],                     # the target: the correct next words
-    batch_size=64,
+    batch_size=64,# 40,000 examples at once, the model processes 64 examples in one batch.
     epochs=5,
-    validation_split=0.1,
-    verbose=2,                          # one line of output per epoch
+    validation_split=0.1,  #10% is reserved for validation. 
+    
+    verbose=2,                          # It prints one summary line per epoch.
 )
+'''validation_split=0.1,  #10% is reserved for validation.  
+model trains on 36,000 examples and checks its performance on 4,000 examples it didn't train on.
+
+It repeats this process for 5 epochs.''' 
+
+
 
 model.save('seq2seq.keras')
 print("Saved model -> seq2seq.keras")
 print("Final training loss:", history.history['loss'][-1])
-print("Final validation loss:", history.history['val_loss'][-1])
+print("Final validation loss:", history.history['val_loss'][-1]) #This tells us how much error the model makes on validation data (separate data that wasn't used to train the model).
 
 print("__________________14____________________")
+
+
+
+
 # ------------------------------------------------------------------------------
 # 14. CHAT (generate a reply one word at a time)
 # ------------------------------------------------------------------------------
@@ -612,14 +901,87 @@ from collections import defaultdict
 # Lookup: stem -> the most common ORIGINAL word for it
 # (so the reply shows 'happiness' instead of 'happi')
 stem_counts = defaultdict(Counter)
+
+'''defaultdict(Counter, {
+    'play': Counter({
+        'playing': 5,
+        'played': 3,
+        'plays': 2
+    }),
+
+    'happi': Counter({
+        'happiness': 8,
+        'happily': 3,
+        'happier': 1
+    }),
+
+    'run': Counter({
+        'running': 6,
+        'runs': 4,
+        'runner': 2
+    })
+})'''
+
+
+
 for q, r in pairs:
     for word in tokenize(clean_text(q)) + tokenize(clean_text(r)):
         stem_counts[stemmer.stem(word)][word] += 1
+
+
+
+''' 
+pairs = [
+    ("how are you", "i am fine"),
+    ("i am playing", "that is good"),
+    ("how are you", "i am happy")
+] 
+
+tokenize(clean_text(q)) + tokenize(clean_text(r))= ["how", "are", "you", "i", "am", "fine"]
+
+stem_counts["play"]["playing"] += 1
+{
+    "i": Counter({"i": 2}),
+    "am": Counter({"am": 2}),
+    "play": Counter({
+        "playing": 5,
+        "played": 3,
+        "plays": 2
+    }),
+    "that": Counter({"that": 1}),
+    "is": Counter({"is": 1}),
+    "good": Counter({"good": 1})
+}
+
+
+
+'''
+
+
+
+
+
+
+
 stem_to_word = {s: c.most_common(1)[0][0] for s, c in stem_counts.items()}
+
+
+''' 
+For every stem, find the original word used most frequently and save it in a new dictionary.
+
+For example, if the chatbot generates happi, we can convert it back to happiness instead of showing the stem.
+
+'''
 
 # Two smaller models, built from the trained layers:
 #   encoder_model: question -> memory (h, c)           (runs once per message)
 #   decoder_step:  (one word, h, c) -> (probs, h, c)   (runs once per reply word)
+
+'''Your LSTM maintains two types of memory:
+- Hidden state (h): information representing what the LSTM has understood so far.
+- Cell state (c): longer-term memory that the LSTM maintains.'''
+
+
 UNITS = 256
 emb = model.get_layer('embedding')
 enc_lstm = model.get_layer('encoder_lstm')
